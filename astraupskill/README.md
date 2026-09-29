@@ -1,0 +1,9 @@
+# D2 review metadata CRUD upskill
+
+This staged D2 change fixes a stale metadata boundary in the review POST route. A submitted `rules` object is now persisted or created as the project's current rules before the review source metadata is written, and the response is built from that same final rules value. The route lives at [src/app/api/reviews/route.ts](../src/app/api/reviews/route.ts); the exact original route snapshot is preserved under [snapshots](snapshots). The change is about agreeing on the metadata used by storage and by the API response when a review is created.
+
+The executable runtime test invokes the real POST handler with explicit ORM, validation, ingestion, and `NextResponse` doubles. Six cases cover updated rules, newly created rules, omitted rules, no rules anywhere, rules persistence failure, and missing or invalid source. This is meaningful route evidence: the test checks call order, written metadata, response JSON, error identity, and no write on early validation failures. It is not a live database, native Drizzle, Next server, authentication, or transaction test.
+
+The course teaches a junior reader to map the request, then a mid-level reader to reason about snapshot consistency, and a senior reader to separate consistency from atomicity. Existing review and rules writes remain separate operations, so a later failure can still leave a pending review. The patch does not claim rollback, request idempotency, or durable workflow recovery. Use [07-TRACE-LAB.md](07-TRACE-LAB.md) to trace each branch and [VERIFICATION.md](VERIFICATION.md) to keep the six passing cases and their limits precise.
+
+The practical review habit is to name the snapshot once, trace its origin, and compare every outward representation with that value. That habit catches stale metadata without pretending the surrounding workflow is atomic.
