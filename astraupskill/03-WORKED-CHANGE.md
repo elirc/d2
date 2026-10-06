@@ -1,32 +1,70 @@
 # Worked change: use the submitted rules snapshot
 
-The stale pattern was conceptually:
+## The actual diff
 
-```ts
-const existingRules = await loadRules(projectId);
-const review = await insertReview({ status: "pending" });
-if (input.rules) await saveRules(projectId, input.rules);
-const storedMetadata = { source, rules: existingRules };
-await updateReview(review.id, { sourceMetadata: storedMetadata });
-return NextResponse.json({ sourceMetadata: review.sourceMetadata });
+Run this yourself from the repository root:
+
+```bash
+diff astraupskill/snapshots/reviews-route.ts.original.txt src/app/api/reviews/route.ts
 ```
 
-Before the fix, persisted metadata used old rules while the response reused the initial insert metadata, which lacked finalized rules and template. The staged route instead resolves a final value as it handles the optional write:
+The whole fix is three hunks. Before (snapshot lines 121-131):
 
 ```ts
-const reviewMetadata = {
-  ...sourceMetadata,
-  template,
-  rules: parsedRules?.success ? parsedRules.data : rules ? { ...rules } : undefined
-};
-// After optional rules persistence succeeds:
-await db.update(reviews).set({ sourceMetadata: reviewMetadata })
-  .where(eq(reviews.id, row.id));
-// The response uses this same object as its sourceMetadata.
+  await db
+    .update(reviews)
+    .set({ sourceMetadata: { ...sourceMetadata, template, rules: rules ? { ...rules } : undefined } })
+    .where(eq(reviews.id, row.id));
+
+  return NextResponse.json({
+    reviewId: row.id,
+    unifiedDiff,
+    sourceMetadata: row.sourceMetadata,
+    status: "pending"
+  });
 ```
 
-The exact names and query shapes should be read in [route.ts](../src/app/api/reviews/route.ts); this snippet explains the data flow. Trace: old rules loaded -> submitted rules parsed -> update or insert completes -> metadata uses parsed submitted rules -> response reuses metadata. Persistence calls do not return the final rules row; generated database fields are not added to the submitted snapshot. The runtime test asserts that the body equals persisted metadata and contains `newRules`, while the old object remains unchanged in the fixture.
+After (`src/app/api/reviews/route.ts:121-138`):
 
-This does not make the operations atomic. A review insert can precede a rules error, and separate writes can diverge after an unexpected failure. A reviewer should request a transaction only with a database-capable test and a clear retry policy.
+```ts
+  // Snapshot the rules accepted for this review, after any rules write succeeds.
+  const reviewMetadata = {
+    ...sourceMetadata,
+    template,
+    rules: parsedRules?.success ? parsedRules.data : rules ? { ...rules } : undefined
+  };
 
-A reviewer should compare the final metadata object with the JSON response rather than merely checking that both contain a rules-looking field. Equality matters because callers may immediately render the response while later audit code reads the stored review. The runtime case makes this comparison explicit.
+  await db
+    .update(reviews)
+    .set({ sourceMetadata: reviewMetadata })
+    .where(eq(reviews.id, row.id));
+
+  return NextResponse.json({
+    reviewId: row.id,
+    unifiedDiff,
+    sourceMetadata: reviewMetadata,
+    status: "pending"
+  });
+```
+
+## What each change fixes
+
+1. **The rules value.** `rules` is the row loaded at lines 92-94, *before* the submitted rules were written. Using it meant the snapshot recorded the old rules whenever new ones were submitted. The new expression prefers `parsedRules.data` - the exact submitted value that lines 98-111 just persisted.
+2. **The response.** `row.sourceMetadata` came from the insert's `.returning(...)` at line 85, i.e. the initial metadata without `template` or `rules`. Returning it meant the caller never saw what was stored. Now both use the same object.
+3. **Naming the value once.** Building `reviewMetadata` as a named constant makes "storage and response agree" true by construction rather than by two expressions that happen to match. That is the reusable habit: when two outputs must agree, compute the value once and pass the same reference to both.
+
+## What did not change
+
+- Ordering: the rules write already came before the metadata update in the original; the fix only changed which value is snapshotted.
+- The submitted rules are not re-read from the database after the write, so database-generated fields never enter the snapshot on the submitted path. On the omitted path, the copied row does include `id` and `projectId`. The test fixture's `oldRules` includes both, so the omitted-rules case asserts that shape.
+- No transaction was added, and the stream route still ignores the snapshot (see [02](02-CONCEPTS.md), section 2).
+
+## How the test proves it
+
+`tests/runtime-review-metadata.test.mjs:34-39` submits `newRules` with `oldRules` present and asserts three things a weaker test would skip:
+
+- `body.sourceMetadata` deep-equals the stored metadata (after a JSON round-trip, since the response is JSON);
+- `body.sourceMetadata.rules` deep-equals `newRules`, not `oldRules`;
+- the call order is exactly `['insert-review', 'update-rules', 'update-metadata']`.
+
+If you revert only the response line, four of six cases fail; if you revert only the rules expression, two fail. Chapter 04's failure lab walks through both.

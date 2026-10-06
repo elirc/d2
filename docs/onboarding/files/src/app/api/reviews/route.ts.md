@@ -31,8 +31,9 @@ This is where user input first becomes a persisted review entity. Most user-faci
   - `status: "pending"`,
   - raw `unifiedDiff`,
   - source metadata.
-- Loads project-level rules and optional selected template.
-- Updates stored review metadata with resolved template and rule snapshot.
+- Loads the optional selected template *before* the insert (lines 65-73) and the current project rules *after* it (92-94).
+- If rules were submitted, updates or inserts the project's rules row (95-113).
+- Builds one `reviewMetadata` object - submitted rules, else a copy of the existing row - and uses it for both the stored metadata and the response (121-138).
 - Returns `{ reviewId, unifiedDiff, sourceMetadata, status }`.
 
 ## How It Connects To Other Files
@@ -44,7 +45,7 @@ This is where user input first becomes a persisted review entity. Most user-faci
 
 ## Important Design Choices
 - Input validation is done centrally in this route before persistence.
-- Template/rules are written into review metadata at creation for reproducibility.
+- Template/rules are written into review metadata at creation for reproducibility - but the stream route does not read them back; it re-queries the active template and current rules (`src/app/api/reviews/[id]/stream/route.ts:23-28`).
 - Two queries for templates/rules keep defaults and selected template support separate.
 
 Tradeoffs:
@@ -62,7 +63,7 @@ Tradeoffs:
   - Are filters stable under partial indexes (especially mixed timestamp fields)?
   - Could `reviewSourceSchema` pass values that later fail in downstream adapters?
 - Edge cases:
-  - Non-existent template ID for a project should not crash downstream.
+  - A non-existent template ID does not crash: `template` is silently `undefined` (lines 115-116). Whether that should be a 404 is a product decision.
 - Security considerations:
   - No auth check means project IDs can be guessed unless upstream protections are added.
 - State consistency:
